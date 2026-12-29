@@ -129,14 +129,14 @@ export default async function HomePage() {
               <div className="lg:col-span-5">
                 <div className="relative rounded-3xl border border-cyan-500/30 bg-[#091226] p-3 shadow-2xl shadow-cyan-950/50">
                   <img
-                    src="/images/network-hero.png"
+                    src="/images/network-hero.svg"
                     alt="بنية الشبكات والذكاء الاصطناعي"
                     className="w-full rounded-2xl object-cover aspect-[4/3]"
                   />
                   <div className="mt-3 flex items-center justify-between rounded-2xl border border-slate-800 bg-[#070D1B] px-4 py-3">
                     <div className="flex items-center gap-3">
                       <img
-                        src="/images/ai-instructor.png"
+                        src="/images/ai-instructor.svg"
                         alt="المعلم الذكي"
                         className="h-10 w-10 rounded-full border border-cyan-400/50 object-cover"
                       />

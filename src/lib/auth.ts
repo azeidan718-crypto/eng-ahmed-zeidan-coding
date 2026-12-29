@@ -7,7 +7,12 @@ const SESSION_COOKIE = "netcode_session";
 const GUEST_COOKIE = "netcode_guest";
 
 function getSecret(): string {
-  return process.env.SESSION_SECRET || "netcode-ai-local-secret-key-2026";
+  const secret = process.env.SESSION_SECRET;
+  if (secret) return secret;
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("SESSION_SECRET is required");
+  }
+  return "netcode-ai-local-dev-secret";
 }
 
 export function hashPassword(password: string): string {

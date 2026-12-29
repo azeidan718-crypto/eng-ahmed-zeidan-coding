@@ -64,7 +64,7 @@ export async function POST(req: NextRequest) {
         const [updated] = await db
           .update(lessonProgress)
           .set({
-            completed: body.completed ?? existing.completed,
+            completed: existing.completed || Boolean(body.completed),
             watchedSeconds:
               body.watchedSeconds !== undefined
                 ? Math.max(existing.watchedSeconds, body.watchedSeconds)
