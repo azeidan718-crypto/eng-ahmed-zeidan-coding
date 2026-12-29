@@ -141,7 +141,7 @@ export default function CourseClassroomClient({
           ? {
               ...l,
               progress: {
-                completed: patch.completed ?? l.progress?.completed ?? false,
+                completed: Boolean(l.progress?.completed || patch.completed),
                 watchedSeconds:
                   patch.watchedSeconds ?? l.progress?.watchedSeconds ?? 0,
                 quizPassed: patch.quizPassed ?? l.progress?.quizPassed ?? false,
@@ -302,6 +302,7 @@ export default function CourseClassroomClient({
         {/* Video Player + Tabs */}
         <div className="lg:col-span-8 space-y-6">
           <AiVideoPlayer
+            key={activeLesson.id}
             lessonId={activeLesson.id}
             lessonTitleAr={activeLesson.titleAr}
             aiInstructorName={course.aiInstructorName}

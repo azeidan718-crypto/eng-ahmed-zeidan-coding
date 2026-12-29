@@ -71,16 +71,12 @@ export default function AiVideoPlayer({
   );
   const activeScene = safeScenes[activeSceneIdx] ?? safeScenes[0];
 
-  // Reset when lesson changes
+  // Stop narration when leaving the lesson (the parent remounts per lesson)
   useEffect(() => {
-    setIsPlaying(false);
-    setCurrentSec(0);
-    lastSpokenSceneRef.current = -1;
-    completedSentRef.current = false;
-    if (typeof window !== "undefined" && "speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
-  }, [lessonId]);
+    return () => {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+    };
+  }, []);
 
   // Playback timer
   useEffect(() => {
@@ -157,7 +153,7 @@ export default function AiVideoPlayer({
         <div className="flex items-center gap-3">
           <div className="relative h-9 w-9 overflow-hidden rounded-full border border-cyan-400/50">
             <img
-              src="/images/ai-instructor.png"
+              src="/images/ai-instructor.svg"
               alt={aiInstructorName}
               className="h-full w-full object-cover"
             />

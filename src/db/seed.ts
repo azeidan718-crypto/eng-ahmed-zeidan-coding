@@ -54,7 +54,17 @@ interface SeedCourse {
   lessons: SeedLesson[];
 }
 
-export async function ensureSeeded(): Promise<void> {
+let seeding: Promise<void> | null = null;
+
+export function ensureSeeded(): Promise<void> {
+  seeding ??= seed().catch((error) => {
+    seeding = null;
+    throw error;
+  });
+  return seeding;
+}
+
+async function seed(): Promise<void> {
   const [{ value: existingTrackCount }] = await db
     .select({ value: count() })
     .from(tracks);
