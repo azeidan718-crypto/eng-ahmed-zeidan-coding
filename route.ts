@@ -1,92 +1,104 @@
 import { NextRequest } from "next/server";
-import { db, tracks, courses, lessons } from "@/db";
-import { ensureSeeded } from "@/db/seed";
-import { asc, eq, sql } from "drizzle-orm";
+import { db, enrollments, lessonProgress, courses } from "@/db";
+import { getSessionUser } from "@/lib/auth";
+import { and, eq, sql } from "drizzle-orm";
 
-export const dynamic = "force-dynamic";
+export async function POST(req: NextRequest) {
+  const user = await getSessionUser();
+  if (!user) {
+    return Response.json(
+      { error: "سجّل الدخول أولاً لحفظ تقدمك في الكورس." },
+      { status: 401 }
+    );
+  }
 
-export async function GET(req: NextRequest) {
-  await ensureSeeded();
+  try {
+    const body = (await req.json()) as {
+      action: "enroll" | "lesson-progress";
+      courseId?: number;
+      lessonId?: number;
+      completed?: boolean;
+      watchedSeconds?: number;
+      quizPassed?: boolean;
+      personalNote?: string;
+    };
 
-  const { searchParams } = new URL(req.url);
-  const category = searchParams.get("category")?.trim() || "";
-  const language = searchParams.get("language")?.trim() || "";
-  const level = searchParams.get("level")?.trim() || "";
-  const q = searchParams.get("q")?.trim().toLowerCase() || "";
+    if (body.action === "enroll" && body.courseId) {
+      const [existing] = await db
+        .select()
+        .from(enrollments)
+        .where(
+          and(
+            eq(enrollments.userId, user.id),
+            eq(enrollments.courseId, body.courseId)
+          )
+        )
+        .limit(1);
 
-  const allTracks = await db
-    .select()
-    .from(tracks)
-    .orderBy(asc(tracks.orderIndex));
-
-  const allCourses = await db
-    .select({
-      id: courses.id,
-      slug: courses.slug,
-      trackId: courses.trackId,
-      titleAr: courses.titleAr,
-      titleEn: courses.titleEn,
-      subtitleAr: courses.subtitleAr,
-      descriptionAr: courses.descriptionAr,
-      level: courses.level,
-      language: courses.language,
-      aiInstructorName: courses.aiInstructorName,
-      aiInstructorRole: courses.aiInstructorRole,
-      durationMinutes: courses.durationMinutes,
-      rating: courses.rating,
-      enrolledCount: courses.enrolledCount,
-      isFeatured: courses.isFeatured,
-      tags: courses.tags,
-      orderIndex: courses.orderIndex,
-      lessonCount: sql<number>`(select count(*)::int from lessons where lessons.course_id = ${courses.id})`,
-    })
-    .from(courses)
-    .orderBy(asc(courses.orderIndex));
-
-  const trackMap = new Map(allTracks.map((t) => [t.id, t]));
-
-  const filtered = allCourses
-    .map((c) => ({
-      ...c,
-      track: trackMap.get(c.trackId) ?? null,
-    }))
-    .filter((c) => {
-      if (category && c.track?.category !== category) return false;
-      if (
-        language &&
-        !c.language.toLowerCase().includes(language.toLowerCase())
-      ) {
-        return false;
+      if (!existing) {
+        await db.insert(enrollments).values({
+          userId: user.id,
+          courseId: body.courseId,
+        });
+        await db
+          .update(courses)
+          .set({ enrolledCount: sql`${courses.enrolledCount} + 1` })
+          .where(eq(courses.id, body.courseId));
       }
-      if (level && c.level !== level) return false;
-      if (q) {
-        const hay = [
-          c.titleAr,
-          c.titleEn,
-          c.subtitleAr,
-          c.descriptionAr,
-          c.language,
-          ...(c.tags || []),
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!hay.includes(q)) return false;
+      return Response.json({ enrolled: true });
+    }
+
+    if (body.action === "lesson-progress" && body.lessonId) {
+      const [existing] = await db
+        .select()
+        .from(lessonProgress)
+        .where(
+          and(
+            eq(lessonProgress.userId, user.id),
+            eq(lessonProgress.lessonId, body.lessonId)
+          )
+        )
+        .limit(1);
+
+      if (existing) {
+        const [updated] = await db
+          .update(lessonProgress)
+          .set({
+            completed: body.completed ?? existing.completed,
+            watchedSeconds:
+              body.watchedSeconds !== undefined
+                ? Math.max(existing.watchedSeconds, body.watchedSeconds)
+                : existing.watchedSeconds,
+            quizPassed: body.quizPassed ?? existing.quizPassed,
+            personalNote:
+              body.personalNote !== undefined
+                ? body.personalNote
+                : existing.personalNote,
+            updatedAt: new Date(),
+          })
+          .where(eq(lessonProgress.id, existing.id))
+          .returning();
+
+        return Response.json({ progress: updated });
+      } else {
+        const [created] = await db
+          .insert(lessonProgress)
+          .values({
+            userId: user.id,
+            lessonId: body.lessonId,
+            completed: body.completed ?? false,
+            watchedSeconds: body.watchedSeconds ?? 0,
+            quizPassed: body.quizPassed ?? false,
+            personalNote: body.personalNote ?? "",
+          })
+          .returning();
+
+        return Response.json({ progress: created });
       }
-      return true;
-    });
+    }
 
-  // Also return lesson count total
-  const [{ count: totalLessons }] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(lessons);
-
-  return Response.json({
-    tracks: allTracks,
-    courses: filtered,
-    stats: {
-      totalCourses: allCourses.length,
-      totalLessons,
-      totalTracks: allTracks.length,
-    },
-  });
+    return Response.json({ error: "طلب غير صالح" }, { status: 400 });
+  } catch {
+    return Response.json({ error: "تعذر حفظ التقدم" }, { status: 500 });
+  }
 }
