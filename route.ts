@@ -1,113 +1,92 @@
 import { NextRequest } from "next/server";
-import {
-  db,
-  courses,
-  tracks,
-  lessons,
-  quizzes,
-  enrollments,
-  lessonProgress,
-} from "@/db";
+import { db, tracks, courses, lessons } from "@/db";
 import { ensureSeeded } from "@/db/seed";
-import { getSessionUser } from "@/lib/auth";
-import { asc, eq, and, inArray } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(
-  _req: NextRequest,
-  context: { params: Promise<{ slug: string }> }
-) {
+export async function GET(req: NextRequest) {
   await ensureSeeded();
-  const { slug } = await context.params;
 
-  const [course] = await db
-    .select()
-    .from(courses)
-    .where(eq(courses.slug, slug))
-    .limit(1);
+  const { searchParams } = new URL(req.url);
+  const category = searchParams.get("category")?.trim() || "";
+  const language = searchParams.get("language")?.trim() || "";
+  const level = searchParams.get("level")?.trim() || "";
+  const q = searchParams.get("q")?.trim().toLowerCase() || "";
 
-  if (!course) {
-    return Response.json({ error: "Course not found" }, { status: 404 });
-  }
-
-  const [track] = await db
+  const allTracks = await db
     .select()
     .from(tracks)
-    .where(eq(tracks.id, course.trackId))
-    .limit(1);
+    .orderBy(asc(tracks.orderIndex));
 
-  const courseLessons = await db
-    .select()
-    .from(lessons)
-    .where(eq(lessons.courseId, course.id))
-    .orderBy(asc(lessons.orderIndex));
+  const allCourses = await db
+    .select({
+      id: courses.id,
+      slug: courses.slug,
+      trackId: courses.trackId,
+      titleAr: courses.titleAr,
+      titleEn: courses.titleEn,
+      subtitleAr: courses.subtitleAr,
+      descriptionAr: courses.descriptionAr,
+      level: courses.level,
+      language: courses.language,
+      aiInstructorName: courses.aiInstructorName,
+      aiInstructorRole: courses.aiInstructorRole,
+      durationMinutes: courses.durationMinutes,
+      rating: courses.rating,
+      enrolledCount: courses.enrolledCount,
+      isFeatured: courses.isFeatured,
+      tags: courses.tags,
+      orderIndex: courses.orderIndex,
+      lessonCount: sql<number>`(select count(*)::int from lessons where lessons.course_id = ${courses.id})`,
+    })
+    .from(courses)
+    .orderBy(asc(courses.orderIndex));
 
-  const lessonIds = courseLessons.map((l) => l.id);
-  const courseQuizzes =
-    lessonIds.length > 0
-      ? await db
-          .select()
-          .from(quizzes)
-          .where(inArray(quizzes.lessonId, lessonIds))
-      : [];
+  const trackMap = new Map(allTracks.map((t) => [t.id, t]));
 
-  const quizByLesson = new Map(courseQuizzes.map((q) => [q.lessonId, q]));
-
-  const user = await getSessionUser();
-  let enrolled = false;
-  const progressByLesson = new Map<
-    number,
-    {
-      completed: boolean;
-      watchedSeconds: number;
-      quizPassed: boolean;
-      personalNote: string;
-    }
-  >();
-
-  if (user) {
-    const [enrollment] = await db
-      .select()
-      .from(enrollments)
-      .where(
-        and(
-          eq(enrollments.userId, user.id),
-          eq(enrollments.courseId, course.id)
-        )
-      )
-      .limit(1);
-    enrolled = Boolean(enrollment);
-
-    if (lessonIds.length > 0) {
-      const rows = await db
-        .select()
-        .from(lessonProgress)
-        .where(
-          and(
-            eq(lessonProgress.userId, user.id),
-            inArray(lessonProgress.lessonId, lessonIds)
-          )
-        );
-      for (const r of rows) {
-        progressByLesson.set(r.lessonId, {
-          completed: r.completed,
-          watchedSeconds: r.watchedSeconds,
-          quizPassed: r.quizPassed,
-          personalNote: r.personalNote,
-        });
+  const filtered = allCourses
+    .map((c) => ({
+      ...c,
+      track: trackMap.get(c.trackId) ?? null,
+    }))
+    .filter((c) => {
+      if (category && c.track?.category !== category) return false;
+      if (
+        language &&
+        !c.language.toLowerCase().includes(language.toLowerCase())
+      ) {
+        return false;
       }
-    }
-  }
+      if (level && c.level !== level) return false;
+      if (q) {
+        const hay = [
+          c.titleAr,
+          c.titleEn,
+          c.subtitleAr,
+          c.descriptionAr,
+          c.language,
+          ...(c.tags || []),
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+  // Also return lesson count total
+  const [{ count: totalLessons }] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(lessons);
 
   return Response.json({
-    course,
-    track: track ?? null,
-    enrolled,
-    lessons: courseLessons.map((l) => ({
-      ...l,
-      quiz: quizByLesson.get(l.id) ?? null,
-      progress: progressByLesson.get(l.id) ?? null,
-    })),
+    tracks: allTracks,
+    courses: filtered,
+    stats: {
+      totalCourses: allCourses.length,
+      totalLessons,
+      totalTracks: allTracks.length,
+    },
   });
 }
