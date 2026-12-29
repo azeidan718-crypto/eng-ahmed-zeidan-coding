@@ -1,59 +1,58 @@
-import { db, enrollments, courses, lessonProgress, lessons } from "@/db";
-import { getSessionUser } from "@/lib/auth";
-import { eq, sql } from "drizzle-orm";
+import { NextRequest } from "next/server";
+import { db, users } from "@/db";
+import { hashPassword, setSessionCookie } from "@/lib/auth";
+import { eq } from "drizzle-orm";
 
-export const dynamic = "force-dynamic";
+export async function POST(req: NextRequest) {
+  try {
+    const body = (await req.json()) as {
+      name?: string;
+      email?: string;
+      password?: string;
+    };
 
-export async function GET() {
-  const user = await getSessionUser();
-  if (!user) {
-    return Response.json({ user: null, enrollments: [], stats: null });
+    const name = body.name?.trim() || "";
+    const email = body.email?.trim().toLowerCase() || "";
+    const password = body.password || "";
+
+    if (!name || !email || password.length < 6) {
+      return Response.json(
+        { error: "يرجى إدخال الاسم والبريد الإلكتروني وكلمة مرور من 6 أحرف على الأقل." },
+        { status: 400 }
+      );
+    }
+
+    const [existing] = await db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.email, email))
+      .limit(1);
+
+    if (existing) {
+      return Response.json(
+        { error: "هذا البريد الإلكتروني مسجل مسبقاً." },
+        { status: 409 }
+      );
+    }
+
+    const [created] = await db
+      .insert(users)
+      .values({
+        name,
+        email,
+        passwordHash: hashPassword(password),
+        role: "student",
+      })
+      .returning({
+        id: users.id,
+        name: users.name,
+        email: users.email,
+        role: users.role,
+      });
+
+    await setSessionCookie(created.id);
+    return Response.json({ user: created }, { status: 201 });
+  } catch {
+    return Response.json({ error: "تعذر إنشاء الحساب" }, { status: 500 });
   }
-
-  const userEnrollments = await db
-    .select({
-      courseId: courses.id,
-      slug: courses.slug,
-      titleAr: courses.titleAr,
-      language: courses.language,
-      level: courses.level,
-      durationMinutes: courses.durationMinutes,
-      enrolledAt: enrollments.enrolledAt,
-      totalLessons: sql<number>`(select count(*)::int from lessons where lessons.course_id = ${courses.id})`,
-      completedLessons: sql<number>`(
-        select count(*)::int from lesson_progress lp
-        inner join lessons l on l.id = lp.lesson_id
-        where l.course_id = ${courses.id} and lp.user_id = ${user.id} and lp.completed = true
-      )`,
-    })
-    .from(enrollments)
-    .innerJoin(courses, eq(enrollments.courseId, courses.id))
-    .where(eq(enrollments.userId, user.id));
-
-  const progressRows = await db
-    .select({
-      lessonId: lessonProgress.lessonId,
-      completed: lessonProgress.completed,
-      quizPassed: lessonProgress.quizPassed,
-      watchedSeconds: lessonProgress.watchedSeconds,
-      personalNote: lessonProgress.personalNote,
-      lessonTitleAr: lessons.titleAr,
-    })
-    .from(lessonProgress)
-    .innerJoin(lessons, eq(lessonProgress.lessonId, lessons.id))
-    .where(eq(lessonProgress.userId, user.id));
-
-  const completedCount = progressRows.filter((p) => p.completed).length;
-  const quizzesPassed = progressRows.filter((p) => p.quizPassed).length;
-
-  return Response.json({
-    user,
-    enrollments: userEnrollments,
-    progress: progressRows,
-    stats: {
-      enrolledCount: userEnrollments.length,
-      completedLessons: completedCount,
-      quizzesPassed,
-    },
-  });
 }
