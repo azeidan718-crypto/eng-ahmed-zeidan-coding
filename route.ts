@@ -1,83 +1,113 @@
 import { NextRequest } from "next/server";
-import { db, communityQuestions } from "@/db";
+import {
+  db,
+  courses,
+  tracks,
+  lessons,
+  quizzes,
+  enrollments,
+  lessonProgress,
+} from "@/db";
 import { ensureSeeded } from "@/db/seed";
-import { generateAiTutorResponse } from "@/lib/ai-engine";
-import { desc, eq, sql } from "drizzle-orm";
+import { getSessionUser } from "@/lib/auth";
+import { asc, eq, and, inArray } from "drizzle-orm";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
+export async function GET(
+  _req: NextRequest,
+  context: { params: Promise<{ slug: string }> }
+) {
   await ensureSeeded();
-  const rows = await db
+  const { slug } = await context.params;
+
+  const [course] = await db
     .select()
-    .from(communityQuestions)
-    .orderBy(desc(communityQuestions.upvotes), desc(communityQuestions.createdAt));
+    .from(courses)
+    .where(eq(courses.slug, slug))
+    .limit(1);
 
-  return Response.json({ questions: rows });
-}
-
-export async function POST(req: NextRequest) {
-  await ensureSeeded();
-  try {
-    const body = (await req.json()) as {
-      authorName?: string;
-      category?: string;
-      language?: string;
-      titleAr?: string;
-      bodyAr?: string;
-    };
-
-    const authorName = body.authorName?.trim() || "طالب بالمنصة";
-    const category = body.category?.trim() || "شبكات";
-    const language = body.language?.trim() || "Networking";
-    const titleAr = body.titleAr?.trim() || "";
-    const bodyAr = body.bodyAr?.trim() || "";
-
-    if (!titleAr || !bodyAr) {
-      return Response.json(
-        { error: "يرجى كتابة عنوان السؤال والتفاصيل." },
-        { status: 400 }
-      );
-    }
-
-    const aiReply = await generateAiTutorResponse({
-      question: `${titleAr}\n${bodyAr}`,
-      language,
-    });
-
-    const [created] = await db
-      .insert(communityQuestions)
-      .values({
-        authorName,
-        category,
-        language,
-        titleAr,
-        bodyAr,
-        aiAnswerAr: aiReply.answer,
-        upvotes: 1,
-      })
-      .returning();
-
-    return Response.json({ question: created }, { status: 201 });
-  } catch {
-    return Response.json({ error: "تعذر نشر السؤال" }, { status: 500 });
+  if (!course) {
+    return Response.json({ error: "Course not found" }, { status: 404 });
   }
-}
 
-export async function PATCH(req: NextRequest) {
-  try {
-    const body = (await req.json()) as { id?: number };
-    if (!body.id) {
-      return Response.json({ error: "Missing id" }, { status: 400 });
+  const [track] = await db
+    .select()
+    .from(tracks)
+    .where(eq(tracks.id, course.trackId))
+    .limit(1);
+
+  const courseLessons = await db
+    .select()
+    .from(lessons)
+    .where(eq(lessons.courseId, course.id))
+    .orderBy(asc(lessons.orderIndex));
+
+  const lessonIds = courseLessons.map((l) => l.id);
+  const courseQuizzes =
+    lessonIds.length > 0
+      ? await db
+          .select()
+          .from(quizzes)
+          .where(inArray(quizzes.lessonId, lessonIds))
+      : [];
+
+  const quizByLesson = new Map(courseQuizzes.map((q) => [q.lessonId, q]));
+
+  const user = await getSessionUser();
+  let enrolled = false;
+  const progressByLesson = new Map<
+    number,
+    {
+      completed: boolean;
+      watchedSeconds: number;
+      quizPassed: boolean;
+      personalNote: string;
     }
-    const [updated] = await db
-      .update(communityQuestions)
-      .set({ upvotes: sql`${communityQuestions.upvotes} + 1` })
-      .where(eq(communityQuestions.id, body.id))
-      .returning();
+  >();
 
-    return Response.json({ question: updated });
-  } catch {
-    return Response.json({ error: "Failed to upvote" }, { status: 500 });
+  if (user) {
+    const [enrollment] = await db
+      .select()
+      .from(enrollments)
+      .where(
+        and(
+          eq(enrollments.userId, user.id),
+          eq(enrollments.courseId, course.id)
+        )
+      )
+      .limit(1);
+    enrolled = Boolean(enrollment);
+
+    if (lessonIds.length > 0) {
+      const rows = await db
+        .select()
+        .from(lessonProgress)
+        .where(
+          and(
+            eq(lessonProgress.userId, user.id),
+            inArray(lessonProgress.lessonId, lessonIds)
+          )
+        );
+      for (const r of rows) {
+        progressByLesson.set(r.lessonId, {
+          completed: r.completed,
+          watchedSeconds: r.watchedSeconds,
+          quizPassed: r.quizPassed,
+          personalNote: r.personalNote,
+        });
+      }
+    }
   }
+
+  return Response.json({
+    course,
+    track: track ?? null,
+    enrolled,
+    lessons: courseLessons.map((l) => ({
+      ...l,
+      quiz: quizByLesson.get(l.id) ?? null,
+      progress: progressByLesson.get(l.id) ?? null,
+    })),
+  });
 }
